@@ -26,6 +26,7 @@ jobs:
       REGION: ${{ matrix.id }}
       OSM_URL: ${{ matrix.osm_url }}
     steps:
+      - uses: actions/checkout@v4
       - name: Fetch common source
         run: |
           mkdir -p data/sources output
@@ -68,10 +69,19 @@ jobs:
           printf '%s\n' '© OpenStreetMap contributors' '© OpenMapTiles' 'https://www.openstreetmap.org/copyright' 'OSM data: ODbL 1.0' > output/ATTRIBUTION.txt
           printf '%s\n' "$OSM_URL" > output/SOURCE.txt
           (cd output && sha256sum map.mbtiles routing.tar.gz valhalla.json > SHA256SUMS)
+      - name: Partition geographic packages
+        run: python3 scripts/package_regions.py output packages
       - uses: actions/upload-artifact@v4
         with:
           name: production-poc-${{ matrix.id }}
           path: output/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: regional-packages-${{ matrix.id }}
+          path: packages/
           retention-days: 7
           if-no-files-found: error
           compression-level: 0
