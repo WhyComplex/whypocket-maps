@@ -1,0 +1,77 @@
+name: Central map and routing production
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.config.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: config
+        run: |
+          jq -e '.include | length > 0' config/regions.json
+          echo "matrix=$(jq -c . config/regions.json)" >> "$GITHUB_OUTPUT"
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      REGION: ${{ matrix.id }}
+      OSM_URL: ${{ matrix.osm_url }}
+    steps:
+      - name: Fetch common source
+        run: |
+          mkdir -p data/sources output
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 30 --connect-timeout 30 --max-time 1800 "$OSM_URL" -o data/sources/region.osm.pbf
+          sha256sum data/sources/region.osm.pbf > output/SOURCE-SHA256.txt
+          free -h
+          df -h
+      - name: Build map
+        run: |
+          docker pull ghcr.io/onthegomap/planetiler:latest
+          docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/onthegomap/planetiler:latest > output/planetiler-image.txt
+          time docker run --rm -e JAVA_TOOL_OPTIONS='-Xmx8g' -v "$PWD/data:/data" ghcr.io/onthegomap/planetiler:latest --osm-path=/data/sources/region.osm.pbf --output=/data/region.mbtiles --download --force
+          test -s data/region.mbtiles
+          mv data/region.mbtiles output/map.mbtiles
+          df -h
+      - name: Build routing
+        run: |
+          docker pull ghcr.io/valhalla/valhalla:latest
+          docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/valhalla/valhalla:latest > output/valhalla-image.txt
+          time docker run --rm --entrypoint /bin/bash -v "$PWD/data:/data" ghcr.io/valhalla/valhalla:latest -ec '
+            cd /data
+            valhalla_build_config --mjolnir-tile-dir /data/tiles --mjolnir-tile-extract /data/valhalla_tiles.tar > valhalla.json
+            valhalla_build_tiles -c valhalla.json sources/region.osm.pbf
+            valhalla_build_extract -c valhalla.json
+          '
+          test -s data/valhalla_tiles.tar
+          cp data/valhalla.json output/
+          gzip -c data/valhalla_tiles.tar > output/routing.tar.gz
+          stat -c '%n %s bytes' data/valhalla_tiles.tar output/map.mbtiles output/routing.tar.gz | tee output/sizes.txt
+          df -h
+      - name: Validate and record metadata
+        run: |
+          python3 - <<'PY'
+          import sqlite3
+          db=sqlite3.connect('output/map.mbtiles')
+          assert db.execute('PRAGMA quick_check').fetchone()[0]=='ok'
+          assert db.execute('SELECT count(*) FROM tiles').fetchone()[0]>0
+          PY
+          gzip -t output/routing.tar.gz
+          printf '%s\n' '© OpenStreetMap contributors' '© OpenMapTiles' 'https://www.openstreetmap.org/copyright' 'OSM data: ODbL 1.0' > output/ATTRIBUTION.txt
+          printf '%s\n' "$OSM_URL" > output/SOURCE.txt
+          (cd output && sha256sum map.mbtiles routing.tar.gz valhalla.json > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-poc-${{ matrix.id }}
+          path: output/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
