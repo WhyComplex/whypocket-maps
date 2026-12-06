@@ -1,0 +1,112 @@
+name: Belgium regional packages POC
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  regional:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Retrieve verified shared source and routing graph
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p data/sources routing
+          gh run download 47633852929 --name belgium-osm-source --dir data/sources
+          (cd data/sources && sha256sum -c SHA256SUMS)
+          gh run download 47635254046 --name belgium-routing-poc --dir routing
+          (cd routing && sha256sum -c SHA256SUMS)
+      - name: Generate map from same source
+        run: |
+          docker run --rm -e JAVA_TOOL_OPTIONS='-Xmx8g' -v "$PWD/data:/data" ghcr.io/onthegomap/planetiler:latest --osm-path=/data/sources/belgium.osm.pbf --output=/data/belgium.mbtiles --download --force
+      - name: Split map and graph into adjacent test areas
+        run: |
+          mkdir -p output/west output/east merged
+          python3 - <<'PY'
+          import sqlite3, math, tarfile, pathlib, shutil
+          areas={'west':(4.75,50.75,5.0,51.5),'east':(5.0,50.75,5.5,51.5)}
+          def intersects(a,b):
+              return a[0]<b[2] and a[2]>b[0] and a[1]<b[3] and a[3]>b[1]
+          def lat(y,n): return math.degrees(math.atan(math.sinh(math.pi*(1-2*y/n))))
+          src=sqlite3.connect('data/belgium.mbtiles')
+          dbs={}
+          for name,b in areas.items():
+              db=sqlite3.connect(f'output/{name}/map.mbtiles')
+              db.executescript('CREATE TABLE metadata(name TEXT,value TEXT); CREATE TABLE tiles(zoom_level INTEGER,tile_column INTEGER,tile_row INTEGER,tile_data BLOB); CREATE UNIQUE INDEX tile_index ON tiles(zoom_level,tile_column,tile_row);')
+              db.executemany('INSERT INTO metadata VALUES (?,?)',src.execute("SELECT name,value FROM metadata WHERE name NOT IN ('bounds','center')"))
+              db.execute("INSERT INTO metadata VALUES ('bounds',?)",(','.join(map(str,b)),))
+              db.execute("INSERT INTO metadata VALUES ('center',?)",(f'{(b[0]+b[2])/2},{(b[1]+b[3])/2},10',))
+              dbs[name]=db
+          for z,x,y,data in src.execute('SELECT zoom_level,tile_column,tile_row,tile_data FROM tiles'):
+              n=2**z; t=n-1-y
+              b=(x/n*360-180,lat(t+1,n),(x+1)/n*360-180,lat(t,n))
+              for name,area in areas.items():
+                  if intersects(b,area): dbs[name].execute('INSERT INTO tiles VALUES (?,?,?,?)',(z,x,y,data))
+          for name,db in dbs.items():
+              count=db.execute('SELECT count(*) FROM tiles').fetchone()[0]
+              assert count>0
+              db.commit(); db.close(); print(name,'map tiles',count)
+          counts=dict.fromkeys(areas,0)
+          with tarfile.open('routing/valhalla_tiles.tar') as tar:
+              for m in tar:
+                  p=pathlib.PurePosixPath(m.name)
+                  parts=p.parts
+                  if not m.isfile() or p.suffix!='.gph': continue
+                  level=int(parts[0]); size={0:4,1:1,2:.25}[level]
+                  idx=int(''.join(parts[1:])[:-4]); cols=round(360/size)
+                  x=-180+(idx%cols)*size; y=-90+(idx//cols)*size
+                  b=(x,y,x+size,y+size)
+                  targets=[name for name,area in areas.items() if intersects(b,area)]
+                  if not targets: continue
+                  data=tar.extractfile(m).read()
+                  for name in targets:
+                      dest=pathlib.Path('output')/name/'tiles'/p
+                      dest.parent.mkdir(parents=True,exist_ok=True); dest.write_bytes(data); counts[name]+=1
+                  dest=pathlib.Path('merged')/p
+                  dest.parent.mkdir(parents=True,exist_ok=True); dest.write_bytes(data)
+          assert all(counts.values()),counts
+          print('Routing tiles',counts)
+          PY
+      - name: Test pedestrian route across package boundary
+        run: |
+          python3 - <<'PY'
+          import json
+          c=json.load(open('routing/valhalla.json'))
+          c['mjolnir']['tile_dir']='/tiles'
+          c['mjolnir'].pop('tile_extract',None)
+          c['mjolnir'].pop('traffic_extract',None)
+          json.dump(c,open('config.json','w'))
+          PY
+          docker run -d --name regional-valhalla -p 127.0.0.1:8002:8002 -v "$PWD/merged:/tiles:ro" -v "$PWD/config.json:/config.json:ro" --entrypoint valhalla_service ghcr.io/valhalla/valhalla:latest /config.json 1
+          trap 'docker logs regional-valhalla || true; docker rm -f regional-valhalla || true' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 3 --fail-with-body -sS -G http://127.0.0.1:8002/route --data-urlencode 'json={"locations":[{"lat":50.984,"lon":4.979},{"lat":51.065,"lon":5.087}],"costing":"pedestrian","units":"kilometers"}' > output/route.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('output/route.json'))
+          assert r['trip']['status']==0
+          assert r['trip']['summary']['length']>0
+          print(r['trip']['summary'])
+          PY
+      - name: Package and measure
+        if: always()
+        run: |
+          mkdir -p packages
+          for area in west east; do
+            test -s "output/$area/map.mbtiles" || continue
+            cp routing/ATTRIBUTION.txt "output/$area/"
+            printf '%s\n' 'Map data: © OpenMapTiles © OpenStreetMap contributors' >> "output/$area/ATTRIBUTION.txt"
+            tar -czf "packages/$area.tar.gz" -C output "$area"
+          done
+          if test -s output/route.json; then cp output/route.json packages/; fi
+          du -sh output/* packages/*
+          (cd packages && sha256sum *.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: belgium-regional-poc
+          path: packages/
+          retention-days: 7
+          if-no-files-found: error
