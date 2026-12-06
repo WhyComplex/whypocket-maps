@@ -1,0 +1,8 @@
+{
+  "include": [
+    {
+      "id": "belgium",
+      "osm_url": "https://download.geofabrik.de/europe/belgium-latest.osm.pbf"
+    }
+  ]
+}
