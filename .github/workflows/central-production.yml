@@ -1,10 +1,16 @@
 name: Central map and routing production
 on:
   workflow_dispatch:
+    inputs:
+      publish_validated_run:
+        description: 'Existing validated Belgian run ID to publish (leave empty to build)'
+        required: false
+        type: string
 permissions:
   contents: read
 jobs:
   plan:
+    if: inputs.publish_validated_run == ''
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.config.outputs.matrix }}
@@ -142,3 +148,35 @@ jobs:
           retention-days: 7
           if-no-files-found: error
           compression-level: 0
+  publish:
+    if: inputs.publish_validated_run != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.publish_validated_run }}
+    steps:
+      - name: Verify source run and download validated packages
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" | jq -e '.conclusion == "success" and .path == ".github/workflows/central-production.yml"'
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name regional-packages-belgium --dir packages
+          python3 - <<'PY'
+          import json, pathlib, hashlib
+          p=pathlib.Path('packages')
+          index=json.loads((p/'index.json').read_text())
+          route=json.loads((p/'validation-route.json').read_text())
+          assert route['trip']['status']==0 and route['trip']['summary']['length']>0
+          for item in index['packages']:
+              f=p/item['file']
+              assert f.parent==p and f.stat().st_size==item['bytes']
+              with f.open('rb') as stream:
+                  assert hashlib.file_digest(stream,'sha256').hexdigest()==item['sha256']
+          PY
+      - name: Publish immutable POC release
+        run: |
+          TAG="belgium-regional-poc-$RUN_ID"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Belgium regional POC $RUN_ID" --notes "Validated regional walking route on GitHub; Android integration not yet validated. Source run: $RUN_ID. Experimental packages; keep same-build packages together." packages/*
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '{url,asset_count:(.assets|length)}'
