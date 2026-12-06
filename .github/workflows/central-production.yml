@@ -71,6 +71,63 @@ jobs:
           (cd output && sha256sum map.mbtiles routing.tar.gz valhalla.json > SHA256SUMS)
       - name: Partition geographic packages
         run: python3 scripts/package_regions.py output packages
+      - name: Validate Tessenderlo to Geel regional walking route
+        if: matrix.id == 'belgium'
+        run: |
+          python3 - <<'PY'
+          import json, math, pathlib, tarfile, hashlib
+          center=(5.087,51.065)
+          target=(4.989,51.162)
+          radius=20
+          root=pathlib.Path('packages')
+          index=json.loads((root/'index.json').read_text())
+          selected=[]
+          for p in index['packages']:
+              if p['id']=='shared':
+                  selected.append(p)
+                  continue
+              w,s,e,n=p['bounds']
+              x=max(w,min(e,center[0]))
+              y=max(s,min(n,center[1]))
+              a=math.sin(math.radians(y-center[1])/2)**2+math.cos(math.radians(y))*math.cos(math.radians(center[1]))*math.sin(math.radians(x-center[0])/2)**2
+              if 6371*2*math.asin(math.sqrt(a))<=radius:
+                  selected.append(p)
+          dest=pathlib.Path('validation')
+          dest.mkdir()
+          local_bytes=0
+          for p in selected:
+              archive=root/p['file']
+              with archive.open('rb') as f:
+                  assert hashlib.file_digest(f,'sha256').hexdigest()==p['sha256']
+              with tarfile.open(archive) as t:
+                  t.extractall(dest/p['id'],filter='data')
+              local_bytes+=sum(f.stat().st_size for f in (dest/p['id']).rglob('*') if f.is_file())
+          import shutil
+          for p in selected:
+              tiles=dest/p['id']/'tiles'
+              if tiles.exists(): shutil.copytree(tiles,dest/'tiles',dirs_exist_ok=True)
+          def cell(pt): return f'{math.floor((pt[0]+180)*4)}-{math.floor((pt[1]+90)*4)}'
+          assert cell(center)!=cell(target)
+          assert {cell(center),cell(target)} <= {p['id'] for p in selected}
+          report={'center':center,'target':target,'radius_km':radius,'packages':[p['id'] for p in selected],'download_bytes':sum(p['bytes'] for p in selected),'unpacked_bytes':local_bytes}
+          print(json.dumps(report,indent=2))
+          (root/'validation-size.json').write_text(json.dumps(report,indent=2))
+          config=json.loads(pathlib.Path('output/valhalla.json').read_text())
+          config['mjolnir']['tile_dir']='/validation/tiles'
+          config['mjolnir'].pop('tile_extract',None)
+          (dest/'valhalla.json').write_text(json.dumps(config))
+          (dest/'request.json').write_text(json.dumps({'locations':[{'lat':center[1],'lon':center[0]},{'lat':target[1],'lon':target[0]}],'costing':'pedestrian','units':'kilometers'}))
+          PY
+          IMAGE=$(cat output/valhalla-image.txt)
+          docker run --rm --network none --entrypoint /bin/bash -v "$PWD/validation:/validation" "$IMAGE" -ec 'valhalla_service /validation/valhalla.json route "$(cat /validation/request.json)"' > packages/validation-route.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('packages/validation-route.json'))
+          trip=r['trip']
+          assert trip['status']==0 and trip['summary']['length']>0
+          assert trip['legs']
+          print('Walking route PASS:',trip['summary'])
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: production-poc-${{ matrix.id }}
