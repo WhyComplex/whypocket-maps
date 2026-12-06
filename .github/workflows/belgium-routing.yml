@@ -1,0 +1,37 @@
+name: Belgium routing POC
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  valhalla:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Download Belgium OSM extract
+        run: |
+          mkdir -p data
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 30 --connect-timeout 30 --max-time 1800 https://download.geofabrik.de/europe/belgium-latest.osm.pbf -o data/belgium.osm.pbf
+      - name: Build routing graph
+        run: |
+          docker run --rm --entrypoint /bin/bash -v "$PWD/data:/data" ghcr.io/valhalla/valhalla:latest -ec '
+            cd /data
+            valhalla_build_config --mjolnir-tile-dir /data/tiles --mjolnir-tile-extract /data/valhalla_tiles.tar > valhalla.json
+            valhalla_build_tiles -c valhalla.json belgium.osm.pbf
+            valhalla_build_extract -c valhalla.json
+          '
+          test -s data/valhalla_tiles.tar
+          ls -lh data/valhalla_tiles.tar
+      - name: Package test routing data
+        run: |
+          mkdir -p output
+          cp data/valhalla_tiles.tar data/valhalla.json output/
+          cd output
+          sha256sum valhalla_tiles.tar > SHA256SUMS
+          printf '%s\n' '© OpenStreetMap contributors' 'https://www.openstreetmap.org/copyright' 'Source: https://download.geofabrik.de/europe/belgium.html' 'OSM data: ODbL 1.0' > ATTRIBUTION.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: belgium-routing-poc
+          path: output/
+          retention-days: 7
+          if-no-files-found: error
