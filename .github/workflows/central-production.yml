@@ -149,6 +149,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
   publish:
+    timeout-minutes: 90
     if: inputs.publish_validated_run != ''
     runs-on: ubuntu-latest
     permissions:
@@ -178,5 +179,36 @@ jobs:
       - name: Publish immutable POC release
         run: |
           TAG="belgium-regional-poc-$RUN_ID"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Belgium regional POC $RUN_ID" --notes "Validated regional walking route on GitHub; Android integration not yet validated. Source run: $RUN_ID. Experimental packages; keep same-build packages together." packages/*
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --title "Belgium regional POC $RUN_ID" --notes "Validated regional walking route on GitHub; Android integration not yet validated. Source run: $RUN_ID. Experimental packages."
+          fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=true
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets > existing.json
+          python3 - <<'PY' > pending.txt
+          import json, pathlib
+          existing={a['name']:a for a in json.load(open('existing.json'))['assets']}
+          for f in sorted(pathlib.Path('packages').iterdir()):
+              if not f.is_file(): continue
+              a=existing.get(f.name)
+              if not a or a.get('size')!=f.stat().st_size or a.get('state')!='uploaded':
+                  print(f)
+          PY
+          while IFS= read -r file; do
+            for attempt in 1 2 3 4; do
+              if gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY" --clobber; then break; fi
+              if [ "$attempt" = 4 ]; then exit 1; fi
+              sleep $((60 * attempt))
+            done
+            sleep 3
+          done < pending.txt
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets > uploaded.json
+          python3 - <<'PY'
+          import json, pathlib
+          assets={a['name']:a for a in json.load(open('uploaded.json'))['assets']}
+          for f in pathlib.Path('packages').iterdir():
+              if f.is_file():
+                  assert assets[f.name]['size']==f.stat().st_size
+                  assert assets[f.name]['state']=='uploaded'
+          PY
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '{url,asset_count:(.assets|length)}'
