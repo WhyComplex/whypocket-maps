@@ -1,0 +1,27 @@
+name: Publish Belgium routing POC
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Retrieve and verify routing package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download 47635254046 --name belgium-routing-poc --dir routing
+          cd routing
+          sha256sum -c SHA256SUMS
+          tar -czf ../belgium-routing.tar.gz valhalla_tiles.tar valhalla.json SHA256SUMS ATTRIBUTION.txt
+          cd ..
+          sha256sum belgium-routing.tar.gz > belgium-routing.sha256
+      - name: Publish versioned routing test release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create belgium-routing-poc-2026-12-06 belgium-routing.tar.gz belgium-routing.sha256 routing/ATTRIBUTION.txt --target 42b19bec540ce9d790d4b4028072021333340d19 --title "Belgium routing POC 2026-12-06" --prerelease --notes "Valhalla test routing data from shared source run 47633852929. Android routing not yet validated. © OpenStreetMap contributors; ODbL 1.0. See ATTRIBUTION.txt."
