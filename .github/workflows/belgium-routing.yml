@@ -1,17 +1,30 @@
 name: Belgium routing POC
 on:
   workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: 'Successful shared OSM source workflow run ID'
+        required: true
+        default: '47633852929'
+        type: string
 permissions:
   contents: read
+  actions: read
 jobs:
   valhalla:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
-      - name: Download Belgium OSM extract
+      - name: Retrieve shared Belgium OSM source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
         run: |
-          mkdir -p data
-          curl --fail --location --retry 5 --retry-all-errors --retry-delay 30 --connect-timeout 30 --max-time 1800 https://download.geofabrik.de/europe/belgium-latest.osm.pbf -o data/belgium.osm.pbf
+          gh run download "$SOURCE_RUN_ID" --name belgium-osm-source --dir data
+          cd data
+          sha256sum -c SHA256SUMS
+          test -s belgium.osm.pbf
       - name: Build routing graph
         run: |
           docker run --rm --entrypoint /bin/bash -v "$PWD/data:/data" ghcr.io/valhalla/valhalla:latest -ec '
