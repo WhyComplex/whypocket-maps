@@ -15,7 +15,7 @@ jobs:
       - name: Download Belgium OSM extract
         run: |
           mkdir -p data/sources
-          curl --fail --location --retry 3 https://download.geofabrik.de/europe/belgium-latest.osm.pbf -o data/sources/belgium.osm.pbf
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 30 --connect-timeout 30 --max-time 1800 https://download.geofabrik.de/europe/belgium-latest.osm.pbf -o data/sources/belgium.osm.pbf
       - name: Generate vector map
         run: |
           docker run --rm -e JAVA_TOOL_OPTIONS='-Xmx8g' -v "$PWD/data:/data" ghcr.io/onthegomap/planetiler:latest --osm-path=/data/sources/belgium.osm.pbf --output=/data/belgium.mbtiles --download --force
