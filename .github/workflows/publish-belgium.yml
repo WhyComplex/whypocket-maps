@@ -1,0 +1,26 @@
+name: Publish Belgium map POC
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Retrieve successful POC artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download 47630442453 --name belgium-map-poc --dir release
+          test -s release/belgium.mbtiles
+          cd release
+          sha256sum belgium.mbtiles > SHA256SUMS
+          printf '%s\n' '© OpenMapTiles © OpenStreetMap contributors' 'https://www.openstreetmap.org/copyright' 'https://github.com/openmaptiles/openmaptiles/#license' 'Source extract: https://download.geofabrik.de/europe/belgium.html' 'Vector tiles: CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/' > ATTRIBUTION.txt
+      - name: Publish versioned test release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create belgium-poc-2026-12-06 release/belgium.mbtiles release/SHA256SUMS release/ATTRIBUTION.txt --target d4dffcf7904ae1c0aa047561e65f34b97e216d70 --title "Belgium map POC 2026-12-06" --prerelease --notes "Test vector map only; no routing data. © OpenMapTiles © OpenStreetMap contributors. See ATTRIBUTION.txt for license and source links."
