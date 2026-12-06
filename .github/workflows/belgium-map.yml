@@ -1,0 +1,33 @@
+name: Belgium map POC
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  planetiler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check resources
+        run: |
+          free -h
+          df -h
+      - name: Download Belgium OSM extract
+        run: |
+          mkdir -p data/sources
+          curl --fail --location --retry 3 https://download.geofabrik.de/europe/belgium-latest.osm.pbf -o data/sources/belgium.osm.pbf
+      - name: Generate vector map
+        run: |
+          docker run --rm -e JAVA_TOOL_OPTIONS='-Xmx8g' -v "$PWD/data:/data" ghcr.io/onthegomap/planetiler:latest --osm-path=/data/sources/belgium.osm.pbf --output=/data/belgium.mbtiles --download --force
+      - name: Check output
+        run: |
+          test -s data/belgium.mbtiles
+          ls -lh data/belgium.mbtiles
+          df -h
+      - name: Upload test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: belgium-map-poc
+          path: data/belgium.mbtiles
+          retention-days: 1
+          if-no-files-found: error
