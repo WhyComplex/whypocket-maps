@@ -1,0 +1,23 @@
+name: Belgium shared OSM source
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download shared source
+        run: |
+          mkdir -p source
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 30 --connect-timeout 30 --max-time 1800 https://download.geofabrik.de/europe/belgium-latest.osm.pbf -o source/belgium.osm.pbf
+          cd source
+          test -s belgium.osm.pbf
+          sha256sum belgium.osm.pbf > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: belgium-osm-source
+          path: source/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
